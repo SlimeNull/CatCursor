@@ -47,6 +47,7 @@ struct Skeleton {
 }
 
 struct Rig: Decodable {
+  let legs: LegDimensions
   let sitAt, riseAt: Double
   let scale: Double
   let skull: Joint
@@ -72,11 +73,13 @@ struct Rig: Decodable {
     let file = directory.appendingPathComponent(name + ".json")
     let rig = try JSONDecoder().decode(Rig.self, from: Data(contentsOf: file))
     let hasMuzzle = ["dog", "dachshund", "pug"].contains(name)
-    guard let last = rig.sections.last, last.end >= (hasMuzzle ? 59 : 46), last.end < 150,
+    guard rig.legs.lengths.count == 2, rig.legs.back.count == 2,
+          let last = rig.sections.last, last.end >= (hasMuzzle ? 59 : 46), last.end < 150,
           rig.sections.filter({ $0.part == 0 && $0.start > 46 }).count <= 2,
           Set(rig.sections.map(\.part)) == Set(0...8),
           rig.sections.filter({ $0.rim == 3 }).map(\.part) == [7,8],
           rig.sections.filter({ (1...4).contains($0.part) }).count == 4,
+          rig.sections.allSatisfy({ !(1...4).contains($0.part) || $0.end - $0.start == 5 }),
           rig.sections.allSatisfy({ $0.start >= 0 && $0.start <= $0.end && $0.end <= last.end }),
           (0...1).contains(rig.sitAt), rig.riseAt > 0, rig.riseAt <= 1,
           rig.scale > 0, Motion.allCases.allSatisfy({ motion in

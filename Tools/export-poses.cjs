@@ -76,7 +76,11 @@ for (const [name, model] of Object.entries(CatRig.ANIMALS)) {
     // Normalized time where the lie-down clip already matches a sitting pet.
     // riseAt marks the end of the standing-up part of the wake clip.
     const {sitAt, riseAt} = context.CatController.create({})._.facts;
-    const metadata = {sitAt, riseAt, scale: model.scale, skull: model.dim.skull, earMelt: model.earMelt,
+    const {upper, fore, thigh, shin} = model.dim;
+    const {front, back, paw, foot} = model.body;
+    const legs = {lengths:[[upper,fore],[thigh,shin]], front, back, paw, foot,
+                  hindLift: name === 'hamster' ? 0.5 : 1};
+    const metadata = {sitAt, riseAt, legs, scale: model.scale, skull: model.dim.skull, earMelt: model.earMelt,
                       eye: [model.dim.eyeAz, model.dim.eyeEl, model.dim.eyeR],
                       headScale: model.head, cheeks: model.cheeks?.map(vector),
                       tail: [model.dim.tailR0, model.dim.tailR1]};

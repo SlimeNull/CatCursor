@@ -42,4 +42,21 @@ for (const pet of Object.keys(CatRig.COATS)) {
             console.log(JSON.stringify({pet, name, t, yaw, paths: record(pose, pet)}));
         }
     }
+
+    // Replay the controller's four actual foot targets on known idle keyframes.
+    // This isolates IK and the corresponding leg ellipsoids from torso interpolation.
+    const cat = CatController.create({x:550, y:400, scale:0.78 * CatRig.ANIMALS[CatRig.animal].scale});
+    cat.setBounds(1200,900);
+    for (let i = 0; i <= 120; i++) {
+        if (i <= 30) cat.pointerMove(550 + i*8, 400, i*1000/60);
+        const frame = cat.update(1/60, i*1000/60);
+        if (i < 66 || i % 6) continue;
+        const t = (i/6) / CatClips.clips.idle.frames;
+        const pose = CatClips.clips.idle.pose(t, 0);
+        const feet = ['legFL','legFR','legBL','legBR'].map(key => pose[key] = frame.pose[key]);
+        const yaw = frame.pose.root.yaw;
+        pose.root.yaw += yaw;
+        if (pet === 'rabbit') record(pose, pet);
+        console.log(JSON.stringify({pet, name:'idle', t, yaw, feet, paths:record(pose, pet)}));
+    }
 }

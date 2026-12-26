@@ -4,6 +4,8 @@ import CoreGraphics
 private struct Sample: Decodable {
   let pet, name: String
   let t, yaw: Double
+  struct Foot: Decodable { let x, y, z, curl: Double }
+  let feet: [Foot]?
   let paths: [[[Point]]]
 }
 
@@ -35,7 +37,13 @@ struct ReferenceTests {
       let surface = surfaces[name]!
       let rig = surface.rig
       let motion = Motion(rawValue:sample.name)!
-      let pose = rig.pose(motion, at:sample.t * rig.duration(motion))
+      var pose = rig.pose(motion, at:sample.t * rig.duration(motion))
+      if let feet = sample.feet {
+        precondition(feet.count == 4)
+        for (i, foot) in feet.enumerated() {
+          pose.placeFoot(i, at: Joint(foot.x, foot.y, foot.z), curl: foot.curl, rig: rig)
+        }
+      }
       surface.update(pose,Camera(sample.yaw),pixelsPerUnit:2.32)
       for layer in 0...1 {
         let loops = surface.loops(surface.field, level:layer == 0 ? 3.1 : 0, passes:layer == 0 ? 6 : 1)
@@ -67,7 +75,7 @@ struct ReferenceTests {
         count += 1
       }
     }
-    precondition(count == 2 * (3038 + 7 * Motion.allCases.count * 3))
+    precondition(count == 2 * (3038 + 7 * (Motion.allCases.count * 3 + 10)))
     print("Different antialias coverage: \(changed) / \(covered) pixels")
     precondition(covered > 0 && changed == 0, "reference silhouette mismatch")
     print("\(count) reference contours matched, maximum control point error \(maximumError)")
