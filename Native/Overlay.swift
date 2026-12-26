@@ -3,10 +3,16 @@ import Cocoa
 // Small independent windows avoid allocating a transparent full-screen surface.
 final class SpriteView: NSView {
   override var isFlipped: Bool { true }
+  private var requestedOrigin: CGPoint?
   private var render: ((Painter) -> Void)?
   private(set) var frames = 0
   private(set) var worstInterval = 0.0
   private var lastDraw = 0.0
+
+  func resetSprite() {
+    requestedOrigin = nil
+    render = nil
+  }
 
   func resetStats() {
     lastDraw = 0
@@ -30,7 +36,14 @@ final class SpriteView: NSView {
     self.render = render
     let origin = CGPoint(x: screen.minX + point.x - bounds.midX,
                          y: screen.maxY - point.y - bounds.midY)
-    if window.frame.origin != origin { window.setFrameOrigin(origin) }
+    // AppKit rounds window coordinates. Avoid resubmitting fractional
+    // positions that still resolve to the same physical pixel.
+    let pixel = window.backingScaleFactor
+    let aligned = CGPoint(x:floor(origin.x*pixel)/pixel,y:floor(origin.y*pixel)/pixel)
+    if requestedOrigin != aligned || !window.isVisible {
+      window.setFrameOrigin(origin)
+      requestedOrigin = aligned
+    }
     needsDisplay = true
     if !window.isVisible { window.orderFrontRegardless() }
   }

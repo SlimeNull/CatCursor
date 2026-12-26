@@ -115,6 +115,8 @@ struct Animator {
   private var lastMove: Double
   private var lastFrame: Double
   private var phase = 0.0
+  var isSleeping: Bool { motion == .sleep && transition == nil }
+  var sleepPhase: Double { phase.truncatingRemainder(dividingBy:rig.duration(.sleep)) }
   private var hindStep = 0.0
   private var transition: Skeleton?
   private var blendStart = 0.0

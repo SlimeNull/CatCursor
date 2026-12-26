@@ -9,6 +9,9 @@ xcrun swiftc Native/Animation.swift Tests/AnimationTests.swift -o "$stage/animat
 xcrun swiftc -O Native/{Animation,Contour,Markings,PetDrawing,Yarn}.swift Tests/RenderingTests.swift -o "$stage/rendering"
 "$stage/rendering"
 
+xcrun swiftc -O Native/{Animation,Contour,Markings,PetDrawing,SleepCycle}.swift Tests/SleepTests.swift -o "$stage/sleep"
+"$stage/sleep"
+
 app="dist/猫猫光标.app"
 codesign --verify --strict "$app"
 if otool -L "$app/Contents/MacOS/CatCursor" | grep -Eq 'WebKit|JavaScriptCore' ||

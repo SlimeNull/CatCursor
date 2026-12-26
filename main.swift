@@ -142,6 +142,8 @@ final class App: NSObject, NSApplicationDelegate {
   let sprite = SpriteView()
   let ballSprite = SpriteView()
   var animator: Animator?
+  var sleepCycle: SleepCycle?
+  var sleepIndex = -1
   var yarn: Yarn?
   var currentPet: Pet?
   var lastDraw = -Double.infinity
@@ -366,12 +368,15 @@ final class App: NSObject, NSApplicationDelegate {
     releaseCursor()
     dot.orderOut(nil)
     panel.orderOut(nil)
+    sprite.resetSprite()
+    ballSprite.resetSprite()
     previous = nil
     pressOrigin = nil
     dragging = false
     screen = nil
     ball.orderOut(nil)
     animator = nil
+    sleepCycle = nil
     yarn = nil
     statsStart = 0
   }
@@ -448,6 +453,7 @@ final class App: NSObject, NSApplicationDelegate {
       if frame != screen {
         screen = frame
         animator = nil
+        sleepCycle = nil
         yarn = nil
       }
     }
@@ -479,7 +485,9 @@ final class App: NSObject, NSApplicationDelegate {
     if !changed && yarn == nil && !benchmark {
       let interval: Double
       switch animator?.motion {
-      case .sleep: interval = 1.0 / 12
+      case .sleep:
+        if let cycle = sleepCycle, cycle.index(at:now) == sleepIndex { return }
+        interval = sleepCycle == nil ? 1.0 / 12 : 0
       case .sit, .idle: interval = 1.0 / 30
       default: interval = 0
       }
@@ -492,10 +500,23 @@ final class App: NSObject, NSApplicationDelegate {
     animator?.advance(to: point, now: now, bounds: bounds, scale: size, dragging: dragging)
     guard let petFrame = animator else { return }
     let camera = Camera(petFrame.yaw)
-    sprite.show(at: petFrame.position, on: screen) { [pet] brush in
+    if petFrame.isSleeping {
+      if sleepCycle?.pet != pet || sleepCycle?.size != size {
+        sleepCycle = SleepCycle(pet:pet, size:size, start:now-petFrame.sleepPhase,
+                                camera:camera, duration:surface.rig.duration(.sleep))
+      }
+    } else {
+      sleepCycle = nil
+    }
+    sleepIndex = sleepCycle?.index(at:now) ?? -1
+    sprite.show(at: petFrame.position, on: screen) { [pet, sleepCycle, sleepIndex] brush in
       brush.ctx.scaleBy(x: size, y: size)
-      PetDrawing(pet: pet, surface: surface, pose: petFrame.pose, camera: camera,
-                 time: now, brush: brush).draw()
+      if let sleepCycle {
+        sleepCycle.draw(sleepIndex, on:brush, surface:surface)
+      } else {
+        PetDrawing(pet: pet, surface: surface, pose: petFrame.pose, camera: camera,
+                   time: now, brush: brush).draw()
+      }
     }
 
     var grip: Point?
