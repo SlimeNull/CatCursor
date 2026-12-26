@@ -11,7 +11,14 @@ final class SleepCycle {
   let duration: Double
   private let camera: Camera
   private var resolution = 0.0
-  private var images: [CGImage?]
+  private struct Frame {
+    let image: CGImage
+    let rect: CGRect
+  }
+  private var images: [Frame?]
+  var bytesUsed: Int {
+    images.compactMap { $0?.image }.reduce(0) { $0 + $1.bytesPerRow * $1.height }
+  }
 
   init(pet: Pet, size: Double, start: Double, camera: Camera, duration: Double) {
     self.pet = pet
@@ -55,24 +62,47 @@ final class SleepCycle {
       bitmap.translateBy(x:cx,y:cy)
       bitmap.scaleBy(x:density,y:-density)
       paint(Painter(ctx:bitmap))
-      // Copy only the tight sprite rectangle. CGImage.cropping can retain
-      // the full backing store of every source frame.
-      guard let src = bitmap.data,
-            let cropped = CGContext(data:nil,width:width,height:height,bitsPerComponent:8,
-              bytesPerRow:0,space:bitmap.colorSpace!,bitmapInfo:bitmap.bitmapInfo.rawValue),
-            let dst = cropped.data else { paint(brush); return }
-      for row in 0..<height {
-        let offset = row*bitmap.bytesPerRow + Int(cx-halfWidth)*4
-        dst.advanced(by:row*cropped.bytesPerRow).copyMemory(from:src.advanced(by:offset),byteCount:width*4)
-      }
-      images[index] = cropped.makeImage()
+      images[index] = crop(bitmap, x:Int(cx-halfWidth), y:0, width:width, height:height,
+                           center:CGPoint(x:cx,y:cy))
       if images[index] == nil { paint(brush); return }
     }
-    guard let image = images[index] else { return }
+    guard let frame = images[index] else { return }
     ctx.saveGState()
     ctx.interpolationQuality = .none
     ctx.scaleBy(x:1/density, y:-1/density)
-    ctx.draw(image, in:CGRect(x:-halfWidth,y:-bottom,width:Double(width),height:Double(height)))
+    ctx.draw(frame.image, in:frame.rect)
     ctx.restoreGState()
+  }
+
+  // Only retain the nontransparent pixels. CGImage.cropping would keep
+  // the entire source bitmap alive. This scan runs once per cached frame.
+  private func crop(_ bitmap: CGContext, x: Int, y: Int, width: Int, height: Int,
+                    center: CGPoint) -> Frame? {
+    guard let src = bitmap.data, let space = bitmap.colorSpace else { return nil }
+    var left = x+width, right = x-1, first = y+height, last = y-1
+    for row in y..<(y+height) {
+      let pixels = src.advanced(by:row*bitmap.bytesPerRow).assumingMemoryBound(to:UInt32.self)
+      var a = x, b = x+width-1
+      while a <= b && pixels[a] == 0 { a += 1 }
+      if a > b { continue }
+      while pixels[b] == 0 { b -= 1 }
+      left = min(left,a)
+      right = max(right,b)
+      first = min(first,row)
+      last = row
+    }
+    let w = right-left+1, h = last-first+1
+    guard w > 0, h > 0,
+          let compact = CGContext(data:nil,width:w,height:h,bitsPerComponent:8,
+            bytesPerRow:0,space:space,bitmapInfo:bitmap.bitmapInfo.rawValue),
+          let dst = compact.data else { return nil }
+    for row in 0..<h {
+      let offset = (first+row)*bitmap.bytesPerRow + left*4
+      dst.advanced(by:row*compact.bytesPerRow).copyMemory(from:src.advanced(by:offset), byteCount:w*4)
+    }
+    guard let image = compact.makeImage() else { return nil }
+    let rect = CGRect(x:Double(left)-center.x, y:Double(bitmap.height-last-1)-center.y,
+                      width:Double(w), height:Double(h))
+    return Frame(image:image, rect:rect)
   }
 }

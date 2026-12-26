@@ -40,6 +40,9 @@ struct SleepTests {
             let cached = snapshot(scale) { cycle.draw(n,on:brush,surface:surface) }
             precondition(first == cached && direct == cached, "sleep cache mismatch: \(pet), \(scale), \(n)")
           }
+          let untrimmed = Int(ceil(192*scale)*ceil(168*scale))*4*count
+          precondition(cycle.bytesUsed > 0 && cycle.bytesUsed < untrimmed)
+          if factor == 2 { print(pet, size, "cached bytes", cycle.bytesUsed) }
         }
       }
       print(pet, "sleep cache and live drawing matched")
