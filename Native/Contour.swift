@@ -455,9 +455,7 @@ final class Contour {
     }
     return z
   }
-}
 
-extension Contour {
   // Sample intervals of visible interior seams. Use the actual front surface
   // of every other chain, rather than sorting whole limbs by hip depth.
   func rims(pixelsPerUnit: Double) -> CGPath {
@@ -541,6 +539,13 @@ extension Contour {
     return path
   }
 
+  private static let shadowAxes = stride(from:0,to:24,by:2).map { ProjectedShape.axes[$0] }
+  private var corners = [Point]()
+  private var distances = [Double]()
+  private var radii = [Double]()
+  private var cutoffs = [Double]()
+  private var shadowPoints = Array(repeating: CGPoint.zero, count: 12)
+
   // The same volumes cast a soft shadow onto the floor. Select the outer
   // support point of each connected pair along every sampled normal.
   func shadow(_ brush: Painter, pose: Skeleton) {
@@ -551,9 +556,11 @@ extension Contour {
     ctx.scaleBy(x: 1, y: Camera.sinElevation)
     brush.color(0, alpha: 1 - pow(1-alpha,1.0/8))
     let root = Point(pose.root.x,pose.root.z)
-    let axes = stride(from:0,to:24,by:2).map { ProjectedShape.axes[$0] }
-    var corners = [Point](), distances = [Double](), radii = [Double]()
-    var cutoffs = [Double]()
+    let axes = Self.shadowAxes
+    corners.removeAll(keepingCapacity:true)
+    distances.removeAll(keepingCapacity:true)
+    radii.removeAll(keepingCapacity:true)
+    cutoffs.removeAll(keepingCapacity:true)
     let firstEar = rig.sections.first { $0.part == 7 }!.start
     for (i,s) in shapes.enumerated() {
       let c = root + (s.shadowCenter-root) * pose.shadow.y
@@ -569,6 +576,7 @@ extension Contour {
         radii.append(-0.95*h)
       }
     }
+    let corners = corners, distances = distances, radii = radii, cutoffs = cutoffs
     for layer in 0..<8 {
       let spread = -4.5 + 9*Double(layer)/7
       for section in rig.sections {
@@ -583,8 +591,9 @@ extension Contour {
             let u = max(sa,radii[i]), v = max(sb,radii[j])
             let pick = distances[i]+u >= distances[j]+v
             let p = corners[pick ? i : j] + axes[k]*(pick ? u : v)
-            if k == 0 { ctx.move(to: p.cg) } else { ctx.addLine(to: p.cg) }
+            shadowPoints[k] = p.cg
           }
+          ctx.addLines(between:shadowPoints)
           ctx.closePath()
         }
       }
