@@ -146,7 +146,7 @@ final class App: NSObject, NSApplicationDelegate {
   var currentPet: Pet?
   var lastDraw = -Double.infinity
   var statsStart = 0.0
-  var cachedRig: Rig?
+  var surface: Contour?
   let benchmark = CommandLine.arguments.contains("--benchmark")
   lazy var supported = enableBackgroundCursor()
   var remote = RemoteInput()
@@ -456,11 +456,11 @@ final class App: NSObject, NSApplicationDelegate {
     let bounds = Point(screen.width, screen.height)
     if animator == nil || currentPet != pet {
       do {
-        if cachedRig == nil || currentPet?.rigName != pet.rigName {
+        if surface == nil || currentPet?.rigName != pet.rigName {
           let directory = Bundle.main.resourceURL!.appendingPathComponent("Poses")
-          cachedRig = try Rig.load(pet.rigName, from: directory)
+          surface = Contour(try Rig.load(pet.rigName, from: directory))
         }
-        guard let rig = cachedRig else { return }
+        guard let rig = surface?.rig else { return }
         animator = Animator(rig: rig, point: point, now: now, scale: scale * rig.scale)
         currentPet = pet
       } catch {
@@ -487,14 +487,14 @@ final class App: NSObject, NSApplicationDelegate {
     }
     lastDraw = now
     if let action { animator?.play(action, now: now) }
-    guard let rig = cachedRig else { return }
-    let size = scale * rig.scale
+    guard let surface else { return }
+    let size = scale * surface.rig.scale
     animator?.advance(to: point, now: now, bounds: bounds, scale: size, dragging: dragging)
     guard let petFrame = animator else { return }
     let camera = Camera(petFrame.yaw)
     sprite.show(at: petFrame.position, on: screen) { [pet] brush in
       brush.ctx.scaleBy(x: size, y: size)
-      PetDrawing(pet: pet, rig: petFrame.rig, pose: petFrame.pose, camera: camera,
+      PetDrawing(pet: pet, surface: surface, pose: petFrame.pose, camera: camera,
                  time: now, brush: brush).draw()
     }
 

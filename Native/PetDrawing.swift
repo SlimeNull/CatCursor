@@ -92,7 +92,8 @@ struct Painter {
 
 struct PetDrawing {
   let pet: Pet
-  let rig: Rig
+  let surface: Contour
+  var rig: Rig { surface.rig }
   let pose: Skeleton
   let camera: Camera
   let time: Double
@@ -101,7 +102,7 @@ struct PetDrawing {
   func draw() {
     let ctx = brush.ctx
     let pixels = max(0.01,hypot(ctx.ctm.a, ctx.ctm.b))
-    let surface = Contour(rig,pose,camera,pixelsPerUnit:pixels)
+    surface.update(pose,camera,pixelsPerUnit:pixels)
     ctx.setLineCap(.round)
     ctx.setLineJoin(.round)
     surface.shadow(brush,pose:pose)

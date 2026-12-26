@@ -73,20 +73,42 @@ struct ProjectedShape {
 // ellipsoids, not a set of strokes between joints. Each chain has its own
 // smoothing and depth, including a separate foot and both overlapping ears.
 final class Contour {
-  let shapes: [ProjectedShape]
   let rig: Rig
-  let tips: [Point]
-  let offset: Joint
-  let step: Double
-  let origin: Point
-  let width, height: Int
-  var parts: [[Float]]
-  var field: [Float]
-  private var scratch: [Float]
-  private var links: [Int]
+  private(set) var shapes = [ProjectedShape]()
+  private var tips = [Point]()
+  private(set) var offset = Joint.zero
+  private var step = 1.0
+  private var origin = Point.zero
+  private var width = 0, height = 0
+  private(set) var parts = Array(repeating: [Float](), count: 9)
+  private(set) var field = [Float]()
+  private var sharp = [Float]()
+  private var scratch = [Float]()
+  private var links = [Int]()
+  private struct Region {
+    var left = Int.max, right = 0, top = Int.max, bottom = 0
 
-  init(_ rig: Rig, _ pose: Skeleton, _ camera: Camera, pixelsPerUnit: Double) {
+    mutating func include(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int) {
+      left = min(left, x0)
+      right = max(right, x1)
+      top = min(top, y0)
+      bottom = max(bottom, y1)
+    }
+  }
+  private var regions = Array(repeating: Region(), count: 9)
+  private var support = Array(repeating: 0.0, count: 24)
+  private let pads: [Rig.Section]
+  private let earIndices: [Int]
+
+  // One workspace per active rig. Its buffers belong to the drawing thread
+  // and are never shared between overlapping frames or different pets.
+  init(_ rig: Rig) {
     self.rig = rig
+    pads = rig.sections.filter { $0.part == 0 && $0.start > 46 }
+    earIndices = rig.sections.filter { $0.rim == 3 }.map(\.start)
+  }
+
+  func update(_ pose: Skeleton, _ camera: Camera, pixelsPerUnit: Double) {
     let p = pose.points
     // Root motion is already in world space. The rabbit also offsets its
     // hind-foot pads along a world-space direction after transforming the foot.
@@ -96,20 +118,18 @@ final class Contour {
     }
     let shift = unrotate(pose.root) - pose.root
     offset = shift
-    var volumes = [ProjectedShape]()
-    let pads = rig.sections.filter { $0.part == 0 && $0.start > 46 }
+    shapes.removeAll(keepingCapacity: true)
     for i in stride(from: Skeleton.shapeOffset, to: p.count, by: 3) {
       var center = p[i]
-      for (side,pad) in pads.enumerated() where pad.indices.contains(volumes.count) {
+      for (side,pad) in pads.enumerated() where pad.indices.contains(shapes.count) {
         let foot = pose.leg(side+2).dropFirst(3).first!
         center = foot + unrotate(center - foot)
       }
-      volumes.append(ProjectedShape(center + shift, p[i+1], p[i+2], camera: camera))
+      shapes.append(ProjectedShape(center + shift, p[i+1], p[i+2], camera: camera))
     }
-    shapes = volumes
-    tips = rig.sections.filter { $0.rim == 3 }.map { volumes[$0.start].center }
+    tips = earIndices.map { shapes[$0].center }
     var low = Point(repeating: 1e9), high = -low
-    for shape in volumes {
+    for shape in shapes {
       let r = Point(sqrt(shape.covariance.x), sqrt(shape.covariance.z))
       low = simd_min(low, shape.center - r)
       high = simd_max(high, shape.center + r)
@@ -120,10 +140,23 @@ final class Contour {
     width = Int(size.x) + 1
     height = Int(size.y) + 1
     let n = width * height
-    field = [Float](repeating: 30, count: n)
-    parts = Array(repeating: field, count: 9)
-    scratch = field
-    links = [Int](repeating: -1, count: 2*n)
+    // Keep spare capacity as the bounding box changes. Only the first n
+    // cells are active. Each traversal clears its own marching-square links.
+    if n > field.count {
+      let capacity = n + n/4
+      field = Array(repeating: 0, count: capacity)
+      scratch = Array(repeating: 0, count: capacity)
+      sharp = Array(repeating: 0, count: capacity)
+      links = Array(repeating: -1, count: 2*capacity)
+      for part in parts.indices {
+        parts[part] = Array(repeating: 30, count: capacity)
+      }
+    } else {
+      for part in parts.indices {
+        parts[part].withUnsafeMutableBufferPointer { $0.baseAddress!.update(repeating: 30, count: n) }
+      }
+    }
+    for i in regions.indices { regions[i] = Region() }
     build(pose)
   }
 
@@ -132,12 +165,15 @@ final class Contour {
   private func segment(_ part: Int, _ i: Int, _ j: Int, blend: Double = 0, inset: Double = 0) {
     let a = shapes[i], b = shapes[j]
     let axes = ProjectedShape.axes
-    let h = zip(a.supports,b.supports).map { max($0,$1) - inset }
+    let width = width, height = height, origin = origin, step = step
+    for n in 0..<24 { support[n] = max(a.supports[n], b.supports[n]) - inset }
+    let h = support
     let left = max(0, Int(floor((-h[12]-7-origin.x)/step)))
     let right = min(width-1, Int(ceil((h[0]+7-origin.x)/step)))
     let top = max(0, Int(floor((-h[18]-7-origin.y)/step)))
     let bottom = min(height-1, Int(ceil((h[6]+7-origin.y)/step)))
     guard left <= right, top <= bottom else { return }
+    regions[part].include(left, right, top, bottom)
     let mid = (a.center+b.center)*0.5
     func radius(_ s: ProjectedShape) -> Double {
       sqrt(max(s.covariance.x,s.covariance.z) + abs(s.covariance.y))
@@ -199,6 +235,7 @@ final class Contour {
   }
 
   private func blur(_ data: inout [Float], passes: Int, region: Rig.Section? = nil) {
+    let width = width, height = height
     var x0 = 0, y0 = 0, x1 = width-1, y1 = height-1
     if let section = region {
       var low = Point(repeating: 1e9), high = -low
@@ -253,7 +290,9 @@ final class Contour {
     for section in rig.sections where (1...4).contains(section.part) {
       blur(&parts[section.part], passes: Int((2*1.1*1.1/(step*step)).rounded()), region: section)
     }
-    for i in field.indices {
+    let width = width, height = height, origin = origin, step = step
+    let parts = parts, tips = tips
+    for i in 0..<(width * height) {
       let body = Double(parts[0][i]), skull = Double(parts[6][i])
       var value = Self.merge(body, skull, 4)
       for limb in 1...4 {
@@ -262,9 +301,14 @@ final class Contour {
       let ears = Double(min(parts[7][i],parts[8][i]))
       field[i] = Float(min(value, Self.merge(skull, ears, rig.earMelt)))
     }
-    let sharp = field
+    swap(&sharp, &field)
+    field.withUnsafeMutableBufferPointer { target in
+      sharp.withUnsafeBufferPointer { source in
+        target.baseAddress!.update(from: source.baseAddress!, count: width * height)
+      }
+    }
     blur(&field, passes: Int((2*1.7*1.7/(step*step)).rounded()))
-    for i in field.indices {
+    for i in 0..<(width * height) {
       let point = origin + Point(Double(i%width), Double(i/width))*step
       let distance = min(simd_length_squared(point-tips[0]), simd_length_squared(point-tips[1]))
       var v = Double(field[i])
@@ -277,9 +321,18 @@ final class Contour {
   }
 
   // Directed marching squares; preserve separate loops and holes between legs.
-  func loops(_ data: [Float], level: Double = 0, passes: Int) -> [[Point]] {
-    for row in 0..<(height-1) {
-      for i in (row*width)..<((row+1)*width-1) {
+  func loops(_ data: [Float], level: Double = 0, passes: Int, part: Int? = nil) -> [[Point]] {
+    let width = width, height = height
+    // Each part is written only inside its segment bounds. Include the
+    // blur footprint and the adjacent cells on either side of a crossing.
+    let region = part.map { regions[$0] }
+    let x0 = max(0, (region?.left ?? 0) - 4)
+    let y0 = max(0, (region?.top ?? 0) - 4)
+    let x1 = min(width-1, (region?.right ?? width) + 4)
+    let y1 = min(height-1, (region?.bottom ?? height) + 4)
+    guard x0 < x1, y0 < y1 else { return [] }
+    for row in y0..<y1 {
+      for i in (row*width+x0)..<(row*width+x1) {
         let mask = (Double(data[i]) < level ? 1 : 0) | (Double(data[i+1]) < level ? 2 : 0)
           | (Double(data[i+width+1]) < level ? 4 : 0) | (Double(data[i+width]) < level ? 8 : 0)
         let top = 2*i, right = top+3, bottom = top+2*width, left = top+1
@@ -303,7 +356,7 @@ final class Contour {
       }
     }
     var result = [[Point]]()
-    for start in links.indices where links[start] >= 0 {
+    for start in (2 * y0 * width)..<(2 * (y1+1) * width) where links[start] >= 0 {
       var points = [Point]()
       var edge = start
       while edge >= 0 && links[edge] >= 0 {
@@ -364,7 +417,7 @@ extension Contour {
       let ear = section.rim == 3
       let head = section.rim == 2
       let mask = 1 << section.part | (ear ? 1 << 6 : head ? 3 << 7 : 0)
-      for p in loops(parts[section.part], passes: 3) {
+      for p in loops(parts[section.part], passes: 3, part: section.part) {
         let count = p.count
         var strength = [Double](repeating: 0, count: count)
         var normal = [Point](repeating: .zero, count: count)
@@ -396,8 +449,8 @@ extension Contour {
         }
         if !visible { continue }
         let radius = max(1,Int((2.6/step).rounded()))
+        var filtered = [Double](repeating:0, count:count)
         for pass in 0..<6 {
-          var filtered = strength
           for i in p.indices {
             var x = pass >= 4 ? 0 : strength[i]
             for j in -radius...radius {
@@ -408,7 +461,7 @@ extension Contour {
             }
             filtered[i] = pass >= 4 ? x/Double(2*radius+1) : x
           }
-          strength = filtered
+          swap(&strength, &filtered)
         }
         let start = strength.firstIndex(where: { $0 <= 0.04 }) ?? 0
         var cursor = start

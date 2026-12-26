@@ -26,13 +26,14 @@ struct RenderingTests {
     }
     for pet in Pet.allCases {
       let rig = try Rig.load(pet.rigName, from: URL(fileURLWithPath: "Assets/Poses"))
+      let surface = Contour(rig)
       for motion in Motion.allCases {
         for i in 0..<24 {
           let t = Double(i) / 24
           let pose = rig.pose(motion, at: t * rig.duration(motion))
           checkFrame("\(pet) \(motion) \(i)") {
             ctx.scaleBy(x: rig.scale * 1.16, y: rig.scale * 1.16)
-            PetDrawing(pet: pet, rig: rig, pose: pose, camera: Camera(2 * .pi * t),
+            PetDrawing(pet: pet, surface: surface, pose: pose, camera: Camera(2 * .pi * t),
                        time: t, brush: Painter(ctx: ctx)).draw()
           }
         }

@@ -25,17 +25,18 @@ struct ReferenceTests {
 
   static func main() throws {
     let directory = URL(fileURLWithPath: "Assets/Poses")
-    var rigs = [String:Rig]()
+    var surfaces = [String:Contour]()
     var maximumError = 0.0
     var count = 0, changed = 0, covered = 0
     while let line = readLine() {
       let sample = try JSONDecoder().decode(Sample.self, from: Data(line.utf8))
       let name = ["orange","black"].contains(sample.pet) ? "cat" : sample.pet
-      if rigs[name] == nil { rigs[name] = try Rig.load(name, from:directory) }
-      let rig = rigs[name]!
+      if surfaces[name] == nil { surfaces[name] = Contour(try Rig.load(name, from:directory)) }
+      let surface = surfaces[name]!
+      let rig = surface.rig
       let motion = Motion(rawValue:sample.name)!
       let pose = rig.pose(motion, at:sample.t * rig.duration(motion))
-      let surface = Contour(rig,pose,Camera(sample.yaw),pixelsPerUnit:2.32)
+      surface.update(pose,Camera(sample.yaw),pixelsPerUnit:2.32)
       for layer in 0...1 {
         let loops = surface.loops(surface.field, level:layer == 0 ? 3.1 : 0, passes:layer == 0 ? 6 : 1)
         let ref = sample.paths[layer]
