@@ -61,6 +61,46 @@ struct AnimationTests {
     precondition(pet.motion != .wake)
   }
 
+  static func checkTurn(_ rig: Rig, fps: Int) {
+    let start = Point(550, 400), bounds = Point(1200, 900), scale = 0.78 * rig.scale
+    var pet = Animator(rig: rig, point: start, now: 0, scale: scale)
+    var lifted = Set<Int>(), landed = Set<Int>(), planted = Set<Int>()
+    var previous = [Int:Point]()
+    var interrupted = false
+    for frame in 0...3*fps {
+      let t = Double(frame) / Double(fps)
+      let point = start + Point(240, 0) * min(1, 2*t)
+      if t > 0.5 && pet.canDeferRest(at: t) { continue }
+      pet.advance(to: point, now: t, bounds: bounds, scale: scale, dragging: false)
+      guard t > 1.05 && t < 2.15 else { continue }
+      let camera = Camera(pet.yaw)
+      for i in 0..<4 {
+        let leg = pet.pose.leg(i)
+        let paw = leg[leg.startIndex+2]
+        let world = pet.position + camera.project(paw) * scale
+        if paw.y > 5.6 { lifted.insert(i) }
+        if abs(paw.y - 4.6) < 1e-6 {
+          if lifted.contains(i) { landed.insert(i) }
+          if let old = previous[i], (world - old).length < 1e-6 { planted.insert(i) }
+        }
+        previous[i] = world
+        let section = rig.sections.first { $0.part == i+1 }!
+        let end = Skeleton.shapeOffset + 3*section.end
+        precondition(pet.pose.points[end-3] == paw && pet.pose.points[end] == leg[leg.startIndex+3])
+      }
+      if !interrupted && !lifted.isEmpty {
+        var copy = pet
+        for step in 1...fps/2 {
+          let pos = point + Point(0, Double(step) * 300 / Double(fps))
+          copy.advance(to: pos, now: t + Double(step)/Double(fps), bounds: bounds, scale: scale, dragging: false)
+        }
+        precondition(copy.motion == .run && (copy.position - pet.position).length > 90)
+        interrupted = true
+      }
+    }
+    precondition(interrupted && lifted.count == 4 && landed == lifted && planted == lifted)
+  }
+
   static func main() throws {
     let dir = URL(fileURLWithPath: "Assets/Poses")
     for name in ["cat", "dog", "pug", "dachshund", "hamster", "rabbit"] {
@@ -73,6 +113,7 @@ struct AnimationTests {
       }
       for fps in [60, 120] {
         checkRest(rig, fps: fps)
+        checkTurn(rig, fps: fps)
         var now = 0.0
         var point = Point(150, 300)
         var pet = Animator(rig: rig, point: point, now: now, scale: rig.scale)

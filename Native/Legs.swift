@@ -108,3 +108,101 @@ extension Skeleton {
     points[offset+2] = cross * Joint(ratio*spread, spread*spread, ratio*spread)
   }
 }
+
+// Foot targets live in the horizontal ground plane. A planted foot stays
+// put while the torso moves around it, until it needs to take a step.
+struct TurnSteps {
+  private struct Step {
+    let from: Point
+    let height, duration: Double
+    var target: Point?
+    var progress = 0.0
+  }
+  private struct Foot {
+    var position: Point
+    var step: Step?
+    var lift = 0.0
+    var curl = 0.0
+  }
+  private var feet: [Foot]
+  let scale: Double
+  var moving: Bool { feet.contains { $0.step != nil } }
+
+  private static func rotate(_ p: Point, _ c: Double, _ s: Double) -> Point {
+    Point(p.x*c + p.y*s, p.y*c - p.x*s)
+  }
+
+  private static func ground(_ p: Point, scale: Double) -> Point {
+    Point(p.x, p.y / Camera.sinElevation) / scale
+  }
+
+  private static func stance(_ pose: Skeleton, _ i: Int) -> Joint {
+    let leg = pose.leg(i)
+    return leg[leg.startIndex + 2] - Joint(0, 4.6, 0)
+  }
+
+  init(pose: Skeleton, scale: Double, position: Point, yaw: Double) {
+    self.scale = scale
+    let center = Self.ground(position, scale: scale)
+    feet = (0..<4).map { i in
+      let p = Self.stance(pose, i)
+      return Foot(position: center + Self.rotate(Point(p.x,p.z), cos(yaw), sin(yaw)))
+    }
+  }
+
+  mutating func advance(pose: inout Skeleton, rig: Rig, position: Point, yaw: Double,
+                        displacement: Point, rotation: Double, dt: Double) {
+    guard dt > 0 else { return }
+    let velocity = Self.ground(displacement, scale: scale) / dt
+    let angularSpeed = abs(rotation) / dt
+    let projection = Animator.speedProjection
+    let speed = hypot(velocity.x, velocity.y * projection)
+    let duration = min(0.17, max(0.09, 0.17 - (speed + 20 * angularSpeed) * 0.0002))
+    let threshold = speed < 14 && angularSpeed < 0.6 ? 2.2 : 9.0
+    let center = Self.ground(position, scale: scale)
+    let c = cos(yaw), s = sin(yaw)
+    var active = feet.reduce(0) { $0 + ($1.step == nil ? 0 : 1) }
+    var candidates: [(index: Int, distance: Double)] = []
+    for i in feet.indices {
+      let base = Self.stance(pose, i)
+      let neutral = center + Self.rotate(Point(base.x,base.z), c, s)
+      // Let the clip control paws that are already airborne.
+      if base.y > 0.9 {
+        feet[i] = Foot(position: neutral)
+        continue
+      }
+      if var step = feet[i].step {
+        step.progress = min(1, step.progress + dt / step.duration)
+        let t = step.progress
+        // Predict a landing point while lifting, then lock it before touchdown.
+        let lead = simd_clamp(velocity * (step.duration * 0.6), Point(repeating:-14), Point(repeating:14))
+        let goal = neutral + lead
+        let lock = min(1, max(0, (t-0.35)/0.35))
+        let target = goal + ((step.target ?? goal) - goal) * (lock*lock*(3-2*lock))
+        step.target = target
+        feet[i].position = step.from + (target - step.from) * (t*t*(3-2*t))
+        let arc = t < 1 ? sin(.pi*t) : 0
+        feet[i].lift = step.height * arc
+        feet[i].curl = 0.5 * arc
+        feet[i].step = t < 1 ? step : nil
+      } else {
+        let delta = feet[i].position - neutral
+        let distance = hypot(delta.x, delta.y * projection)
+        if distance > threshold { candidates.append((i, distance)) }
+      }
+      let local = Self.rotate(feet[i].position - center, c, -s)
+      let goal = Joint(local.x, base.y + feet[i].lift, local.y)
+      pose.placeFoot(i, at: goal, curl: feet[i].curl, rig: rig)
+    }
+
+    // Prefer the foot furthest out of place. Keep one support per
+    // pair of legs unless a leg would stretch beyond the controller's step limit.
+    for (i, distance) in candidates.sorted(by: { $0.distance > $1.distance }) {
+      let urgent = distance > 17
+      guard urgent || (active < 2 && feet[i ^ 1].step == nil) else { continue }
+      feet[i].step = Step(from: feet[i].position, height: min(9, 3 + 0.35 * distance),
+                          duration: urgent ? duration * 0.75 : duration)
+      active += 1
+    }
+  }
+}

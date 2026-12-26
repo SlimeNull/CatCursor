@@ -4,6 +4,7 @@ import Foundation
 struct TimingTests {
   struct Sample: Decodable {
     let fps: Int
+    let steps: [Int]
     let x, y, sit, half, seated, lieDown, sleep: Double
   }
 
@@ -16,6 +17,7 @@ struct TimingTests {
       let start = Point(550, 400)
       let scale = 0.78 * rig.scale
       var pet = Animator(rig: rig, point: start, now: 0, scale: scale)
+      var steps = [0,0,0,0], lifted = [false,false,false,false]
       var sit, half, seated, lieDown, sleep: Double?
       for frame in 0..<(5 * s.fps) {
         let now = Double(frame) / Double(s.fps)
@@ -23,6 +25,14 @@ struct TimingTests {
         if now > 0.5 && pet.canDeferRest(at: now) { continue }
         pet.advance(to: point, now: now, bounds: Point(1200, 900), scale: scale, dragging: false)
         let t = now - 0.5
+        if t > 0.5 && pet.motion != .sit && sit == nil {
+          for i in 0..<4 {
+            let leg = pet.pose.leg(i)
+            let up = leg[leg.startIndex+2].y > 4.7
+            if up && !lifted[i] { steps[i] += 1 }
+            lifted[i] = up
+          }
+        }
         if pet.motion == .sit {
           if sit == nil { sit = t }
           if pet.pose.pelvis.y < 21 && half == nil { half = t }
@@ -31,6 +41,10 @@ struct TimingTests {
         if pet.motion == .lieDown && lieDown == nil { lieDown = t }
         if pet.motion == .sleep { sleep = t; break }
       }
+      // The stroke can end on a different walking phase. Compare each
+      // paw independently, allowing a step across the sampling boundary.
+      precondition(s.steps.count == 4 && zip(steps,s.steps).allSatisfy { abs($0-$1) <= 1 },
+                   "Turn steps for \(s), got \(steps)")
       let actual = [sit, half, seated, lieDown, sleep].compactMap { $0 }
       let expected = [s.sit, s.half, s.seated, s.lieDown, s.sleep]
       precondition(actual.count == expected.count)

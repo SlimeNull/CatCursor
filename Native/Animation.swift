@@ -170,15 +170,16 @@ struct Animator {
   private var previous: Point
   private var lastMove: Double
   private var lastFrame: Double
-  private static let speedProjection = pow(Camera.sinElevation, 0.62)
+  static let speedProjection = pow(Camera.sinElevation, 0.62)
   private static let faceAfter = 0.5, sitAfter = 1.0, lieAfter = 2.2
   private var restTurn: RestTurn?
+  private var turnSteps: TurnSteps?
   private var phase = 0.0
   var isSleeping: Bool { motion == .sleep && transition == nil }
   var sleepPhase: Double { phase.truncatingRemainder(dividingBy:rig.duration(.sleep)) }
   private var hindStep = 0.0
   private var transition: Skeleton?
-  var isTransitioning: Bool { transition != nil || restTurn?.turning == true }
+  var isTransitioning: Bool { transition != nil || restTurn?.turning == true || turnSteps?.moving == true }
   private var blendStart = 0.0
   private var blendDuration = 0.0
   private var action: Motion?
@@ -296,12 +297,20 @@ struct Animator {
     // so the cursor's screen position alone would steer a drag straight up.
     let ground = point + Point(0, dragging ? 28 * scale : 0)
     let delta = ground - position
+    let oldYaw = yaw, oldPosition = position
+    let interrupted = turnSteps != nil && (turnSteps?.scale != scale || movement != .zero || action != nil || dragging)
+    if interrupted {
+      turnSteps = nil
+    }
     let stretching = action == .wake && !fastWake
     if stretching {
       restTurn = nil
     } else if quiet > Self.faceAfter && action == nil && !dragging {
       if restTurn == nil {
         restTurn = RestTurn(yaw: yaw, point: point, bounds: bounds, scale: scale)
+      }
+      if restTurn?.turning == true && turnSteps == nil && motion == .idle {
+        turnSteps = TurnSteps(pose: pose, scale: scale, position: position, yaw: yaw)
       }
       restTurn?.advance(yaw: &yaw, dt: dt)
     } else {
@@ -325,13 +334,15 @@ struct Animator {
       let turn = (targetAngle - yaw).remainder(dividingBy: 2 * .pi)
       yaw += min(dt * 17, max(-dt * 17, turn * (1 - exp(-21 * dt))))
     }
-    let gap = dragging ? 56.0 : 36.0
+    // Settle at the same radius used to compute the turn speed.
+    let gap = dragging ? 56.0 : 36.0 + (RestTurn.reach - 36) * min(1, quiet / 0.12)
     var target = ground - Point(sin(yaw), cos(yaw) * Camera.sinElevation) * gap * scale
     let padding = Point(34, 82) * scale
     target = simd_clamp(target, padding, simd_max(padding, bounds - Point(34, 16) * scale))
     let offset = target - position
     let rate = dragging ? 30.0 : 15.0
-    if !stretching { position += offset * (1 - exp(-rate * dt)) }
+    if turnSteps != nil && restTurn != nil { position = target }
+    else if !stretching { position += offset * (1 - exp(-rate * dt)) }
     let speed = offset.length * rate / scale
 
     let next: Motion
@@ -349,9 +360,19 @@ struct Animator {
     else if speed > (motion == .walk ? 9 : 20) { next = .walk }
     else { next = .idle }
 
+    // Carry the last walking stance through deceleration. Some paws may
+    // still be settling when the turn starts half a second after input.
+    if next == .idle && (motion == .walk || motion == .run) && quiet > 0.05 && turnSteps == nil {
+      turnSteps = TurnSteps(pose: pose, scale: scale, position: oldPosition, yaw: oldYaw)
+    }
     let changed = next != motion
-    if changed {
-      transition = pose
+    if changed || (interrupted && motion == .idle) {
+      // Apply the foot constraints once, after blending the underlying clips.
+      if next == .sit && turnSteps != nil {
+        transition = rig.pose(.idle, at: phase)
+      } else {
+        transition = pose
+      }
       blendStart = motion == .sleep ? now : now - dt
       switch next {
       case .sit: blendDuration = 0.34
@@ -394,6 +415,13 @@ struct Animator {
       }
     }
     if let old = transition { blend(from: old, elapsed: now - blendStart) }
+    if motion == .idle || motion == .sit {
+      let rotation = (yaw - oldYaw).remainder(dividingBy: 2 * .pi)
+      turnSteps?.advance(pose: &pose, rig: rig, position: position, yaw: yaw,
+                         displacement: position - oldPosition, rotation: rotation, dt: dt)
+    } else {
+      turnSteps = nil
+    }
   }
 
   // CatController uses a quintic ease with a longer follow-through for
