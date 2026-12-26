@@ -151,7 +151,6 @@ final class App: NSObject, NSApplicationDelegate {
   var yarn: Yarn?
   var sharedBall = false
   var currentPet: Pet?
-  var lastDraw = -Double.infinity
   var statsStart = 0.0
   var surface: Contour?
   let benchmark = CommandLine.arguments.contains("--benchmark")
@@ -493,18 +492,10 @@ final class App: NSObject, NSApplicationDelegate {
     if !keepPointer && supported && !hidden { hidden = CGDisplayHideCursor(0) == .success }
 
     // Continue sampling the cursor, but redraw stationary poses less frequently.
-    if !changed && yarn == nil && !benchmark && animator?.isTransitioning == false {
-      let interval: Double
-      switch animator?.motion {
-      case .sleep:
-        if let cycle = sleepCycle, cycle.index(at:now) == sleepIndex { return }
-        interval = sleepCycle == nil ? 1.0 / 12 : 0
-      case .sit, .idle: interval = 1.0 / 30
-      default: interval = 0
-      }
-      if now - lastDraw < interval - 0.001 { return }
+    if !changed && yarn == nil && !benchmark, let animator {
+      if animator.canDeferRest(at: now) { return }
+      if animator.isSleeping, let cycle = sleepCycle, cycle.index(at: now) == sleepIndex { return }
     }
-    lastDraw = now
     if let action { animator?.play(action, now: now) }
     guard let surface else { return }
     let size = scale * surface.rig.scale

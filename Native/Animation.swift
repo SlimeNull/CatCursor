@@ -105,6 +105,57 @@ enum Motion: String, CaseIterable {
   case spinFall, purr360, stretch, roll
 }
 
+// On stopping, the original controller walks the heading around the pointer
+// at 95 model units/s and lets the body catch up before it can sit.
+private struct RestTurn {
+  static let reach = 41.8
+  private let target: Double
+  private var heading: Double
+  private var velocity = 0.0
+  private(set) var turning: Bool
+
+  init(yaw: Double, point: Point, bounds: Point, scale: Double) {
+    let angle = yaw.remainder(dividingBy: 2 * .pi)
+    heading = angle
+    func penalty(_ a: Double) -> Double {
+      let x = point.x / scale - Self.reach * sin(a)
+      let y = point.y / scale - Self.reach * cos(a) * Camera.sinElevation
+      let edge = max(0, 20 - x, x - (bounds.x / scale - 20))
+      return 0.06 * edge + (y > 60 && y < bounds.y / scale ? 0 : 50)
+    }
+    var best = angle
+    if !(-1.35 < angle && angle < -0.5 && penalty(angle) == 0) {
+      var cost = Double.infinity
+      for i in -20...20 {
+        let a = Double(i) * .pi / 20
+        let turn = (a - angle).remainder(dividingBy: 2 * .pi)
+        let score = abs(turn) + 3 * abs(a - min(-0.75, max(-1.1, a))) + penalty(a)
+        if score < cost { best = angle + turn; cost = score }
+      }
+    }
+    turning = abs(best - angle) > 0.25
+    target = turning ? best : angle
+  }
+
+  mutating func advance(yaw: inout Double, dt: Double) {
+    guard turning else { return }
+    if abs((target - yaw).remainder(dividingBy: 2 * .pi)) < 0.03 {
+      turning = false
+      return
+    }
+    yaw = heading + (yaw - heading).remainder(dividingBy: 2 * .pi)
+    let count = max(1, Int(ceil(dt / 0.006)))
+    let step = dt / Double(count)
+    let limit = 95 / Self.reach * step
+    for _ in 0..<count {
+      heading += min(limit, max(-limit, target - heading))
+      let acceleration = 21 * 21 * (heading - yaw) - 42 * velocity
+      velocity = min(17, max(-17, velocity + acceleration * step))
+      yaw += velocity * step
+    }
+  }
+}
+
 // Coordinates are in display points, measured from the top left of the active screen.
 struct Animator {
   let rig: Rig
@@ -115,12 +166,15 @@ struct Animator {
   private var previous: Point
   private var lastMove: Double
   private var lastFrame: Double
+  private static let speedProjection = pow(Camera.sinElevation, 0.62)
+  private static let faceAfter = 0.5, sitAfter = 1.0, lieAfter = 2.2
+  private var restTurn: RestTurn?
   private var phase = 0.0
   var isSleeping: Bool { motion == .sleep && transition == nil }
   var sleepPhase: Double { phase.truncatingRemainder(dividingBy:rig.duration(.sleep)) }
   private var hindStep = 0.0
   private var transition: Skeleton?
-  var isTransitioning: Bool { transition != nil }
+  var isTransitioning: Bool { transition != nil || restTurn?.turning == true }
   private var blendStart = 0.0
   private var blendDuration = 0.0
   private var action: Motion?
@@ -139,6 +193,19 @@ struct Animator {
     lastMove = now
     lastFrame = now
     pose = rig.pose(.idle, at: 0)
+  }
+
+  // Limit settled poses to 30 Hz, without skipping the tick that starts
+  // a turn, sit or lie-down, or counting a skipped tick in the blend.
+  func canDeferRest(at now: Double) -> Bool {
+    guard !isTransitioning, now - lastFrame < 1.0 / 30 - 0.001 else { return false }
+    let deadline: Double
+    switch motion {
+    case .idle: deadline = restTurn == nil ? Self.faceAfter : Self.sitAfter
+    case .sit: deadline = Self.lieAfter
+    default: return false
+    }
+    return now - lastMove < deadline
   }
 
   mutating func play(_ next: Motion, now: Double) {
@@ -188,16 +255,32 @@ struct Animator {
     // so the cursor's screen position alone would steer a drag straight up.
     let ground = point + Point(0, dragging ? 28 * scale : 0)
     let delta = ground - position
-    var targetAngle = yaw
-    if dragging && movement.length > 0.1 {
-      targetAngle = atan2(movement.x, movement.y / Camera.sinElevation)
-    } else if quiet > 0.5 && action == nil {
-      targetAngle = -.pi / 4
-    } else if delta.length > 5 * scale {
-      targetAngle = atan2(delta.x, delta.y / Camera.sinElevation)
+    if quiet > Self.faceAfter && action == nil && !dragging {
+      if restTurn == nil {
+        restTurn = RestTurn(yaw: yaw, point: point, bounds: bounds, scale: scale)
+      }
+      restTurn?.advance(yaw: &yaw, dt: dt)
+    } else {
+      restTurn = nil
+      var targetAngle = yaw
+      if dragging && movement.length > 0.1 {
+        targetAngle = atan2(movement.x, movement.y / Camera.sinElevation)
+      } else if delta.length > 5 * scale {
+        // Look ahead along a moving pointer so the resting turn starts
+        // from the direction of travel instead of a lagging heading.
+        var aim = Point(delta.x, delta.y / Camera.sinElevation)
+        if !dragging && dt > 0 && movement != .zero {
+          let v = Point(movement.x, movement.y / Camera.sinElevation) / dt
+          let speed = Point(v.x, v.y * Self.speedProjection).length / scale
+          let t = min(1, max(0, (speed - 150) / 270))
+          let lead = 0.045 + 0.07 * t*t*(3-2*t)
+          aim += v * min(lead, 1.6 * RestTurn.reach * scale / v.length)
+        }
+        targetAngle = atan2(aim.x, aim.y)
+      }
+      let turn = (targetAngle - yaw).remainder(dividingBy: 2 * .pi)
+      yaw += min(dt * 17, max(-dt * 17, turn * (1 - exp(-21 * dt))))
     }
-    let turn = (targetAngle - yaw).remainder(dividingBy: 2 * .pi)
-    yaw += min(dt * 17, max(-dt * 17, turn * (1 - exp(-21 * dt))))
     let gap = dragging ? 56.0 : 36.0
     var target = ground - Point(sin(yaw), cos(yaw) * Camera.sinElevation) * gap * scale
     let padding = Point(34, 82) * scale
@@ -210,12 +293,14 @@ struct Animator {
     let next: Motion
     if dragging { next = .stretch }
     else if let action { next = action }
-    else if quiet > 2.2 && motion == .sleep { next = .sleep }
-    else if quiet > 2.2 && motion == .lieDown {
+    else if restTurn?.turning == true { next = .idle }
+    else if quiet > Self.lieAfter && motion == .sleep { next = .sleep }
+    else if quiet > Self.lieAfter && motion == .lieDown {
       next = phase + dt >= rig.duration(.lieDown) ? .sleep : .lieDown
     }
-    else if quiet > 2.2 && motion == .sit { next = .lieDown }
-    else if quiet > 1 { next = .sit }
+    else if quiet > Self.lieAfter && motion == .sit { next = .lieDown }
+    else if quiet > Self.sitAfter { next = .sit }
+    else if restTurn != nil { next = .idle }
     else if speed > (motion == .run ? 130 : 185) { next = .run }
     else if speed > (motion == .walk ? 9 : 20) { next = .walk }
     else { next = .idle }

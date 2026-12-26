@@ -23,5 +23,7 @@ fi
 # Optional differential test. Only the test oracle runs the original JavaScript.
 if [[ ${1:-} == --reference ]]; then
     xcrun swiftc -O -whole-module-optimization Native/{Animation,Contour,Markings,PetDrawing}.swift Tests/ReferenceTests.swift -o "$stage/reference"
+    xcrun swiftc -O -whole-module-optimization Native/Animation.swift Tests/TimingTests.swift -o "$stage/timing"
+    node Tests/timing.cjs | "$stage/timing"
     node Tests/reference.cjs | "$stage/reference"
 fi
