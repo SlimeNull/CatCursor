@@ -47,7 +47,7 @@ struct Skeleton {
 }
 
 struct Rig: Decodable {
-  let sitAt: Double
+  let sitAt, riseAt: Double
   let scale: Double
   let skull: Joint
   struct Section: Decodable {
@@ -78,7 +78,8 @@ struct Rig: Decodable {
           rig.sections.filter({ $0.rim == 3 }).map(\.part) == [7,8],
           rig.sections.filter({ (1...4).contains($0.part) }).count == 4,
           rig.sections.allSatisfy({ $0.start >= 0 && $0.start <= $0.end && $0.end <= last.end }),
-          (0...1).contains(rig.sitAt), rig.scale > 0, Motion.allCases.allSatisfy({ motion in
+          (0...1).contains(rig.sitAt), rig.riseAt > 0, rig.riseAt <= 1,
+          rig.scale > 0, Motion.allCases.allSatisfy({ motion in
       guard let clip = rig.clips[motion.rawValue] else { return false }
       return clip.duration > 0 && clip.frames.count > 1 && clip.frames.allSatisfy { $0.count == Skeleton.shapeOffset + 3 * (last.end + 1) }
     }) else { throw CocoaError(.fileReadCorruptFile) }
@@ -179,6 +180,10 @@ struct Animator {
   private var blendDuration = 0.0
   private var action: Motion?
   private var actionEnd = 0.0
+  private static let fastWakeDuration = 0.26
+  private var fastWake = false
+  private var wakeOrigin = Point.zero
+  private var wakeSamples: [(time: Double, point: Point)] = []
   private var direction = 0.0
   private var strokeStart: Point
   private var lastTurn = -Double.infinity
@@ -211,7 +216,7 @@ struct Animator {
   mutating func play(_ next: Motion, now: Double) {
     if next == .roll && action == .roll && now < actionEnd { return }
     action = next
-    actionEnd = now + (next == .wake ? 0.3 : rig.duration(next))
+    actionEnd = now + rig.duration(next)
     lastMove = now
     if motion == next { phase = 0 }
   }
@@ -239,13 +244,46 @@ struct Animator {
     direction = sign
   }
 
-  mutating func advance(to point: Point, now: Double, bounds: Point, scale: Double, dragging: Bool) {
+  // A gentle nudge plays the full stretch. On a larger or faster move the
+  // original plays just the rise, preserving progress if already waking.
+  private mutating func updateWake(_ point: Point, now: Double) {
+    let lying = motion == .lieDown && phase >= (rig.sitAt + 0.12) * rig.duration(.lieDown)
+    if action == nil && (motion == .sleep || lying) {
+      wakeOrigin = previous
+      wakeSamples.removeAll(keepingCapacity: true)
+      fastWake = false
+      play(.wake, now: now)
+    }
+    guard action == .wake && !fastWake else { return }
+    wakeSamples.removeAll { now - $0.time > 0.05 + 1e-8 }
+    let speed = (point - (wakeSamples.first?.point ?? point)).length / 0.05
+    wakeSamples.append((now, point))
+    let distance = (point - wakeOrigin).length
+    if distance > 26 || (distance > 8 && speed > 260) {
+      fastWake = true
+      let progress = motion == .wake ? phase / (rig.duration(.wake) * rig.riseAt) : 0
+      actionEnd = now + Self.fastWakeDuration * max(0, 1 - progress)
+      if progress >= 1 { action = nil }
+    }
+  }
+
+  mutating func advance(to input: Point, now: Double, bounds: Point, scale: Double, dragging: Bool) {
     let dt = max(0, min(0.1, now - lastFrame))
     lastFrame = now
-    if now >= actionEnd || dragging { action = nil }
+    if now >= actionEnd || dragging {
+      if action == .wake { lastMove = now }
+      action = nil
+    }
+    // Measure accumulated displacement from the resting pointer, so a
+    // series of small trackpad events can still wake the pet.
+    let threshold = motion == .sit ? 3.5 : (motion == .sleep || motion == .lieDown ? 5.0 : 0)
+    let point = !dragging && action == nil && threshold > 0 && (input - previous).length <= threshold
+      ? previous : input
     if point != previous || dragging || motion == .stretch {
-      if motion == .sleep && action == nil && !dragging { play(.wake, now: now) }
-      if !dragging { detectShake(point, now: now, scale: scale) }
+      if !dragging {
+        updateWake(point, now: now)
+        detectShake(point, now: now, scale: scale)
+      }
       lastMove = now
     }
     let movement = point - previous
@@ -255,7 +293,10 @@ struct Animator {
     // so the cursor's screen position alone would steer a drag straight up.
     let ground = point + Point(0, dragging ? 28 * scale : 0)
     let delta = ground - position
-    if quiet > Self.faceAfter && action == nil && !dragging {
+    let stretching = action == .wake && !fastWake
+    if stretching {
+      restTurn = nil
+    } else if quiet > Self.faceAfter && action == nil && !dragging {
       if restTurn == nil {
         restTurn = RestTurn(yaw: yaw, point: point, bounds: bounds, scale: scale)
       }
@@ -287,7 +328,7 @@ struct Animator {
     target = simd_clamp(target, padding, simd_max(padding, bounds - Point(34, 16) * scale))
     let offset = target - position
     let rate = dragging ? 30.0 : 15.0
-    position += offset * (1 - exp(-rate * dt))
+    if !stretching { position += offset * (1 - exp(-rate * dt)) }
     let speed = offset.length * rate / scale
 
     let next: Motion
@@ -308,11 +349,12 @@ struct Animator {
     let changed = next != motion
     if changed {
       transition = pose
-      blendStart = now - dt
+      blendStart = motion == .sleep ? now : now - dt
       switch next {
       case .sit: blendDuration = 0.34
       case .lieDown: blendDuration = 0.12
       case .sleep: blendDuration = 0.05
+      case .wake: blendDuration = motion == .sleep ? 0.05 : 0.12
       case .idle: blendDuration = 0.17
       case .walk, .run: blendDuration = motion == .idle ? 0.13 : 0.11
       default: blendDuration = 0.105
@@ -326,7 +368,10 @@ struct Animator {
     case .run, .walk:
       let stride = motion == .run ? 100.0 : 40.0
       phase += dt * rig.duration(motion) * min(4.6, max(0.8, speed / stride))
-    case .wake: phase += dt * rig.duration(.wake) / 0.3
+    case .wake:
+      if !changed {
+        phase += fastWake ? dt * rig.duration(.wake) * rig.riseAt / Self.fastWakeDuration : dt
+      }
     case .sit, .lieDown, .sleep: if !changed { phase += dt }
     default: phase += dt
     }

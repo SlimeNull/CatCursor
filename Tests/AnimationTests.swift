@@ -26,6 +26,39 @@ struct AnimationTests {
     }
     let expected = 2.2 + rig.duration(.lieDown) * (1 - rig.sitAt)
     precondition(abs((sleepStart ?? 0) - expected) <= 2 / Double(fps))
+
+    for distance in [10.0, 80.0] {
+      var waking = pet
+      let fast = distance > 26
+      let duration = fast ? 0.26 : rig.duration(.wake)
+      for frame in 0...(Int(ceil(duration * Double(fps))) + 3) {
+        let t = Double(frame) / Double(fps)
+        let dx = frame < 3 ? Double(frame * 2) : distance
+        waking.advance(to: point + Point(dx, 0), now: 5 + t, bounds: Point(1200, 900),
+                       scale: rig.scale, dragging: false)
+        let elapsed = Double(frame - 3) / Double(fps)
+        if frame < 3 { precondition(waking.isSleeping) }
+        else if elapsed < duration - 1e-8 { precondition(waking.motion == .wake) }
+        if frame == 3 + fps / 5 {
+          let time = fast ? elapsed * rig.duration(.wake) * rig.riseAt / duration : elapsed
+          let expected = rig.pose(.wake, at: time)
+          precondition(abs(waking.pose.pelvis.y - expected.pelvis.y) < 0.001)
+        }
+      }
+      waking.advance(to: point + Point(distance, 0), now: 5 + duration + 4 / Double(fps),
+                     bounds: Point(1200, 900), scale: rig.scale, dragging: false)
+      precondition(waking.motion != .wake && waking.motion != .sit)
+    }
+
+    // A second, fast move can interrupt a leisurely wake.
+    for (i, dx) in [7.0, 22.0].enumerated() {
+      pet.advance(to: point + Point(dx, 0), now: 5 + Double(i+1)/Double(fps),
+                  bounds: Point(1200, 900), scale: rig.scale, dragging: false)
+      precondition(pet.motion == .wake)
+    }
+    pet.advance(to: point + Point(22, 0), now: 5.4, bounds: Point(1200, 900),
+                scale: rig.scale, dragging: false)
+    precondition(pet.motion != .wake)
   }
 
   static func main() throws {
