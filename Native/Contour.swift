@@ -234,6 +234,30 @@ final class Contour {
     return min(a,b) - s*s/(4*amount)
   }
 
+  // Four independent cells per load. Keep intermediate arithmetic in Double
+  // and round only at the original pass boundaries, including the row tail.
+  @inline(__always)
+  private static func smoothLine(_ input: UnsafeBufferPointer<Float>,
+                                 _ output: UnsafeMutableBufferPointer<Float>,
+                                 _ range: Range<Int>, stride: Int) {
+    let source = UnsafeRawBufferPointer(input)
+    let target = UnsafeMutableRawBufferPointer(output)
+    let bytes = MemoryLayout<Float>.stride
+    var i = range.lowerBound
+    while i + 4 <= range.upperBound {
+      let a = source.loadUnaligned(fromByteOffset:(i-stride)*bytes, as:SIMD4<Float>.self)
+      let b = source.loadUnaligned(fromByteOffset:i*bytes, as:SIMD4<Float>.self)
+      let c = source.loadUnaligned(fromByteOffset:(i+stride)*bytes, as:SIMD4<Float>.self)
+      let sum = SIMD4<Double>(a) + 2*SIMD4<Double>(b) + SIMD4<Double>(c)
+      target.storeBytes(of:SIMD4<Float>(sum*0.25), toByteOffset:i*bytes, as:SIMD4<Float>.self)
+      i += 4
+    }
+    while i < range.upperBound {
+      output[i] = Float((Double(input[i-stride]) + 2*Double(input[i]) + Double(input[i+stride]))*0.25)
+      i += 1
+    }
+  }
+
   private func blur(_ data: inout [Float], passes: Int, region: Rig.Section? = nil) {
     let width = width, height = height
     var x0 = 0, y0 = 0, x1 = width-1, y1 = height-1
@@ -249,18 +273,19 @@ final class Contour {
       x0 = max(0, Int(a.x)); y0 = max(0, Int(a.y))
       x1 = min(width-1, Int(b.x)); y1 = min(height-1, Int(b.y))
     }
-    for _ in 0..<passes {
-      for row in y0...y1 {
-        let first = row*width+x0, last = row*width+x1
-        scratch[first] = data[first]
-        scratch[last] = data[last]
-        for i in (first+1)..<last {
-          scratch[i] = Float((Double(data[i-1]) + 2*Double(data[i]) + Double(data[i+1])) * 0.25)
-        }
-      }
-      for row in (y0+1)..<y1 {
-        for i in (row*width+x0)...(row*width+x1) {
-          data[i] = Float((Double(scratch[i-width]) + 2*Double(scratch[i]) + Double(scratch[i+width])) * 0.25)
+    data.withUnsafeMutableBufferPointer { grid in
+      scratch.withUnsafeMutableBufferPointer { temp in
+        for _ in 0..<passes {
+          for row in y0...y1 {
+            let first = row*width+x0, last = row*width+x1
+            temp[first] = grid[first]
+            temp[last] = grid[last]
+            Self.smoothLine(UnsafeBufferPointer(grid),temp,(first+1)..<last,stride:1)
+          }
+          for row in (y0+1)..<y1 {
+            let first = row*width+x0, end = row*width+x1+1
+            Self.smoothLine(UnsafeBufferPointer(temp),grid,first..<end,stride:width)
+          }
         }
       }
     }
@@ -292,30 +317,54 @@ final class Contour {
     }
     let width = width, height = height, origin = origin, step = step
     let parts = parts, tips = tips
-    for i in 0..<(width * height) {
-      let body = Double(parts[0][i]), skull = Double(parts[6][i])
-      var value = Self.merge(body, skull, 4)
-      for limb in 1...4 {
-        value = min(value, Self.merge(body, Double(parts[limb][i]), 0.5 + 4.5*(1-squat)))
+    let body = parts[0], skull = parts[6], tail = parts[5]
+    let fl = parts[1], fr = parts[2], bl = parts[3], br = parts[4]
+    let left = parts[7], right = parts[8]
+    let legBlend = 0.5 + 4.5 * (1-squat)
+    let n = width * height
+    // Smooth union is monotone in each argument. Only the closest limb
+    // can win, so reduce four distances before evaluating the blend.
+    field.withUnsafeMutableBufferPointer { out in
+      for i in 0..<n {
+        let b = Double(body[i]), s = Double(skull[i])
+        let legs = min(min(fl[i],fr[i]),min(bl[i],br[i]))
+        let head = Self.merge(s,Double(min(left[i],right[i])),rig.earMelt)
+        let torso = Self.merge(b,Double(legs),legBlend)
+        out[i] = Float(min(head,torso,Self.merge(b,s,4)))
       }
-      let ears = Double(min(parts[7][i],parts[8][i]))
-      field[i] = Float(min(value, Self.merge(skull, ears, rig.earMelt)))
     }
-    swap(&sharp, &field)
-    field.withUnsafeMutableBufferPointer { target in
-      sharp.withUnsafeBufferPointer { source in
-        target.baseAddress!.update(from: source.baseAddress!, count: width * height)
+    // Save and restore only the small neighborhoods around the ear tips.
+    let earBounds = tips.map { tip -> (ClosedRange<Int>,ClosedRange<Int>) in
+      let center = (tip - origin)/step
+      let r = 12/step
+      let x = max(0,Int(center.x-r))...min(width-1,Int(center.x+r))
+      let y = max(0,Int(center.y-r))...min(height-1,Int(center.y+r))
+      return (x,y)
+    }
+    for (xs,ys) in earBounds {
+      for row in ys {
+        for col in xs { sharp[row*width+col] = field[row*width+col] }
       }
     }
     blur(&field, passes: Int((2*1.7*1.7/(step*step)).rounded()))
-    for i in 0..<(width * height) {
-      let point = origin + Point(Double(i%width), Double(i/width))*step
-      let distance = min(simd_length_squared(point-tips[0]), simd_length_squared(point-tips[1]))
-      var v = Double(field[i])
-      if distance < 144 {
-        v = Double(Float(Double(sharp[i]) + (v-Double(sharp[i]))*smooth(sqrt(distance),4,12)))
+    for (side,box) in earBounds.enumerated() {
+      for row in box.1 {
+        for col in box.0 {
+          let point = origin + Point(Double(col), Double(row))*step
+          let d0 = simd_length_squared(point-tips[0])
+          let d1 = simd_length_squared(point-tips[1])
+          if side != (d0 <= d1 ? 0 : 1) { continue }
+          let distance = min(d0,d1)
+          if distance < 144 {
+            let i = row*width+col
+            let a = Double(sharp[i])
+            field[i] = Float(a + (Double(field[i])-a)*smooth(sqrt(distance),4,12))
+          }
+        }
       }
-      field[i] = Float(Self.merge(v,Double(parts[5][i]),5))
+    }
+    field.withUnsafeMutableBufferPointer { out in
+      for i in 0..<n { out[i] = Float(Self.merge(Double(out[i]),Double(tail[i]),5)) }
     }
     blur(&field, passes: 1)
   }
@@ -423,8 +472,13 @@ extension Contour {
         var normal = [Point](repeating: .zero, count: count)
         var visible = false
         for i in p.indices {
+          // An exterior point cannot produce an internal seam. Reject it
+          // before the depth search over all ellipsoids.
+          let cell = ((p[i]-origin)/step).rounded(.toNearestOrAwayFromZero)
+          let interior = -Double(field[Int(cell.y)*width+Int(cell.x)])
           let tangent = p[(i+2)%count] - p[(i+count-2)%count]
           normal[i] = Point(tangent.y,-tangent.x) / max(tangent.length,1e-9)
+          if interior <= 0.8 { continue }
           var z = 0.0, total = 0.0
           for index in section.indices {
             let ellipsoid = shapes[index]
@@ -439,8 +493,6 @@ extension Contour {
           z /= total
           let behind = depth(at: p[i] + normal[i]*0.6, ignoring: mask)
           if !behind.isFinite || behind >= z+0.4 { continue }
-          let cell = ((p[i]-origin)/step).rounded(.toNearestOrAwayFromZero)
-          let interior = -Double(field[Int(cell.y)*width+Int(cell.x)])
           var amount = smooth(z-behind, ear ? 5 : head ? 0.8 : 0.6, ear ? 14 : head ? 5 : 3.6)
           amount *= smooth(interior,0.8,2.6)
           if ear { amount *= 1-smooth((p[i]-tips[section.part-7]).length,7,15) }
