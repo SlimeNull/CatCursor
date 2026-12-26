@@ -493,7 +493,7 @@ final class App: NSObject, NSApplicationDelegate {
     if !keepPointer && supported && !hidden { hidden = CGDisplayHideCursor(0) == .success }
 
     // Continue sampling the cursor, but redraw stationary poses less frequently.
-    if !changed && yarn == nil && !benchmark {
+    if !changed && yarn == nil && !benchmark && animator?.isTransitioning == false {
       let interval: Double
       switch animator?.motion {
       case .sleep:

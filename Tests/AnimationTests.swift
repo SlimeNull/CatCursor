@@ -2,6 +2,32 @@ import Foundation
 
 @main
 struct AnimationTests {
+  static func checkRest(_ rig: Rig, fps: Int) {
+    let point = Point(450, 300)
+    var pet = Animator(rig: rig, point: point, now: 0, scale: rig.scale)
+    var sleepStart: Double?
+    for frame in 1...5*fps {
+      let t = Double(frame) / Double(fps)
+      pet.advance(to: point, now: t, bounds: Point(1200, 900), scale: rig.scale, dragging: false)
+      if frame == fps + fps/6 {
+        precondition(pet.motion == .sit && pet.isTransitioning)
+        let standing = rig.pose(.idle, at: 1).pelvis.y
+        let seated = rig.pose(.sit, at: 1.0/6).pelvis.y
+        precondition(abs(pet.pose.pelvis.y - (standing + seated) / 2) < 1.5)
+      }
+      if frame == fps * 3 / 2 { precondition(pet.isTransitioning, "tail still settling") }
+      if frame == fps * 2 { precondition(!pet.isTransitioning && pet.motion == .sit) }
+      if frame == fps * 7 / 3 {
+        precondition(pet.motion == .lieDown)
+        let expected = rig.pose(.lieDown, at: rig.duration(.lieDown) * rig.sitAt + t - 2.2)
+        precondition(abs(pet.pose.pelvis.y - expected.pelvis.y) < 1)
+      }
+      if pet.motion == .sleep && sleepStart == nil { sleepStart = t }
+    }
+    let expected = 2.2 + rig.duration(.lieDown) * (1 - rig.sitAt)
+    precondition(abs((sleepStart ?? 0) - expected) <= 2 / Double(fps))
+  }
+
   static func main() throws {
     let dir = URL(fileURLWithPath: "Assets/Poses")
     for name in ["cat", "dog", "pug", "dachshund", "hamster", "rabbit"] {
@@ -13,6 +39,7 @@ struct AnimationTests {
         }
       }
       for fps in [60, 120] {
+        checkRest(rig, fps: fps)
         var now = 0.0
         var point = Point(150, 300)
         var pet = Animator(rig: rig, point: point, now: now, scale: rig.scale)

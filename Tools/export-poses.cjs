@@ -73,7 +73,9 @@ for (const [name, model] of Object.entries(CatRig.ANIMALS)) {
     CatRig.coat = name === 'cat' ? 'black' : name;
     CatClips.animal = name;
     layout = null;
-    const metadata = {scale: model.scale, skull: model.dim.skull, earMelt: model.earMelt,
+    // Normalized time where the lie-down clip already matches a sitting pet.
+    const {sitAt} = context.CatController.create({})._.facts;
+    const metadata = {sitAt, scale: model.scale, skull: model.dim.skull, earMelt: model.earMelt,
                       eye: [model.dim.eyeAz, model.dim.eyeEl, model.dim.eyeR],
                       headScale: model.head, cheeks: model.cheeks?.map(vector),
                       tail: [model.dim.tailR0, model.dim.tailR1]};

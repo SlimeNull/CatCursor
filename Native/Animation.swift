@@ -47,6 +47,7 @@ struct Skeleton {
 }
 
 struct Rig: Decodable {
+  let sitAt: Double
   let scale: Double
   let skull: Joint
   struct Section: Decodable {
@@ -77,7 +78,7 @@ struct Rig: Decodable {
           rig.sections.filter({ $0.rim == 3 }).map(\.part) == [7,8],
           rig.sections.filter({ (1...4).contains($0.part) }).count == 4,
           rig.sections.allSatisfy({ $0.start >= 0 && $0.start <= $0.end && $0.end <= last.end }),
-          rig.scale > 0, Motion.allCases.allSatisfy({ motion in
+          (0...1).contains(rig.sitAt), rig.scale > 0, Motion.allCases.allSatisfy({ motion in
       guard let clip = rig.clips[motion.rawValue] else { return false }
       return clip.duration > 0 && clip.frames.count > 1 && clip.frames.allSatisfy { $0.count == Skeleton.shapeOffset + 3 * (last.end + 1) }
     }) else { throw CocoaError(.fileReadCorruptFile) }
@@ -119,7 +120,9 @@ struct Animator {
   var sleepPhase: Double { phase.truncatingRemainder(dividingBy:rig.duration(.sleep)) }
   private var hindStep = 0.0
   private var transition: Skeleton?
+  var isTransitioning: Bool { transition != nil }
   private var blendStart = 0.0
+  private var blendDuration = 0.0
   private var action: Motion?
   private var actionEnd = 0.0
   private var direction = 0.0
@@ -207,17 +210,31 @@ struct Animator {
     let next: Motion
     if dragging { next = .stretch }
     else if let action { next = action }
-    else if quiet > 4.3 { next = .sleep }
-    else if quiet > 2.2 { next = .lieDown }
+    else if quiet > 2.2 && motion == .sleep { next = .sleep }
+    else if quiet > 2.2 && motion == .lieDown {
+      next = phase + dt >= rig.duration(.lieDown) ? .sleep : .lieDown
+    }
+    else if quiet > 2.2 && motion == .sit { next = .lieDown }
     else if quiet > 1 { next = .sit }
     else if speed > (motion == .run ? 130 : 185) { next = .run }
     else if speed > (motion == .walk ? 9 : 20) { next = .walk }
     else { next = .idle }
 
-    if next != motion {
+    let changed = next != motion
+    if changed {
       transition = pose
-      blendStart = now
-      phase = 0
+      blendStart = now - dt
+      switch next {
+      case .sit: blendDuration = 0.34
+      case .lieDown: blendDuration = 0.12
+      case .sleep: blendDuration = 0.05
+      case .idle: blendDuration = 0.17
+      case .walk, .run: blendDuration = motion == .idle ? 0.13 : 0.11
+      default: blendDuration = 0.105
+      }
+      // The clip begins standing. Continue from the seated pose instead
+      // of replaying the first part and making the pet stand up again.
+      phase = next == .lieDown ? rig.sitAt * rig.duration(.lieDown) : 0
       motion = next
     }
     switch motion {
@@ -225,6 +242,7 @@ struct Animator {
       let stride = motion == .run ? 100.0 : 40.0
       phase += dt * rig.duration(motion) * min(4.6, max(0.8, speed / stride))
     case .wake: phase += dt * rig.duration(.wake) / 0.3
+    case .sit, .lieDown, .sleep: if !changed { phase += dt }
     default: phase += dt
     }
     pose = rig.pose(motion, at: phase)
@@ -242,10 +260,30 @@ struct Animator {
         blend(start..<(start + 3 * section.indices.count))
       }
     }
-    if let old = transition {
-      let t = min(1, (now - blendStart) / 0.105)
-      pose = old.blended(with: pose, weight: t * t * (3 - 2 * t))
-      if t >= 1 { transition = nil }
+    if let old = transition { blend(from: old, elapsed: now - blendStart) }
+  }
+
+  // CatController uses a quintic ease with a longer follow-through for
+  // the tail. Keep its projected ellipsoids in sync with the tail joints.
+  private mutating func blend(from old: Skeleton, elapsed: Double) {
+    let tailDuration = 1.6 * blendDuration
+    guard elapsed < tailDuration else { transition = nil; return }
+    func weight(_ duration: Double) -> Double {
+      let t = min(1, max(0, elapsed / duration))
+      return t*t*t*(10 + t*(-15 + 6*t))
+    }
+    let tailWeight = weight(tailDuration)
+    let target = pose
+    pose = old.blended(with: target, weight: weight(blendDuration))
+    func blendTail(_ range: Range<Int>) {
+      for i in range {
+        pose.points[i] = old.points[i] + (target.points[i] - old.points[i]) * tailWeight
+      }
+    }
+    blendTail(target.tail.indices)
+    for section in rig.sections where section.part == 5 {
+      let start = Skeleton.shapeOffset + 3 * section.start
+      blendTail(start..<(start + 3 * section.indices.count))
     }
   }
 }
