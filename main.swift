@@ -142,7 +142,11 @@ final class App: NSObject, NSApplicationDelegate {
   let sprite = SpriteView()
   let ballSprite = SpriteView()
   var animator: Animator?
-  var sleepCycle: SleepCycle?
+  var sleepCycle: SleepCycle? {
+    didSet {
+      if (oldValue == nil) != (sleepCycle == nil) { configureRate() }
+    }
+  }
   var sleepIndex = -1
   var yarn: Yarn?
   var sharedBall = false
@@ -188,10 +192,14 @@ final class App: NSObject, NSApplicationDelegate {
   }
 
   func configureRate() {
-    timer?.preferredFrameRateRange =
-      lowPower
-      ? CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
-      : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+    if sleepCycle != nil {
+      // A 12 fps animation needs no more than two sampling ticks per frame.
+      timer?.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 24)
+    } else {
+      timer?.preferredFrameRateRange = lowPower
+        ? CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+    }
     statsStart = 0
     lastRefresh = -Double.infinity
   }
@@ -399,8 +407,9 @@ final class App: NSObject, NSApplicationDelegate {
     guard !paused else { return }
     switch e.type {
     case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-      // Move only the laser on input. Advance the pet on the display link.
-      if dot.isVisible { positionLaser(at: NSEvent.mouseLocation) }
+      // Wake on the first physical event rather than waiting for a slow tick.
+      if sleepCycle != nil { move() }
+      else if dot.isVisible { positionLaser(at: NSEvent.mouseLocation) }
       return
     case .scrollWheel: move(.roll)
     case .leftMouseUp: move()
