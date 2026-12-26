@@ -31,7 +31,7 @@ else
     iconutil -c icns "$icons" -o "$app/Contents/Resources/AppIcon.icns"
 fi
 arch=$(uname -m)
-xcrun swiftc -O -target "$arch-apple-macosx14.0" main.swift Settings.swift Native/*.swift -o "$app/Contents/MacOS/CatCursor"
+xcrun swiftc -O -whole-module-optimization -target "$arch-apple-macosx14.0" main.swift Settings.swift Native/*.swift -o "$app/Contents/MacOS/CatCursor"
 strip -x "$app/Contents/MacOS/CatCursor"
 xattr -cr "$app"
 codesign --force --sign - "$app"
