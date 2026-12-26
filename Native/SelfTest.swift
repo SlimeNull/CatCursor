@@ -36,12 +36,19 @@ extension App {
         && abs(dot.frame.midY - current.y) < 1 && previous == p)
     }
     move(testPoint: q, testLeft: true)
-    check("drag", dragging && !dot.isVisible && animator?.motion == .stretch && ball.isVisible)
+    check("drag", dragging && !dot.isVisible && animator?.motion == .stretch && (ball.isVisible || sharedBall))
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
       self.move(testPoint: q, testLeft: true)
-      check("yarn", self.yarn != nil && self.ball.isVisible && self.ballSprite.frames > 0)
+      self.sprite.display()
+      let displayed = self.sharedBall ? !self.ball.isVisible && self.sprite.frames > 0
+        : self.ball.isVisible && self.ballSprite.frames > 0
+      check("yarn", self.yarn != nil && displayed)
+      if let center = self.sprite.screenCenter, let position = self.animator?.position, let screen = self.screen {
+        check("tracking", abs(center.x-screen.minX-position.x) < 1.01
+          && abs(center.y-screen.maxY+position.y) < 1.01)
+      } else { check("tracking",false) }
       self.move(testPoint: q, testLeft: false)
-      check("drop", !self.dragging && self.dot.isVisible == laser)
+      check("drop", !self.dragging && self.dot.isVisible == laser && !self.sharedBall && self.ball.isVisible)
       DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
         self.move(testPoint: q, testLeft: false)
         check("fade", self.yarn == nil && !self.ball.isVisible)

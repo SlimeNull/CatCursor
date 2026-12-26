@@ -145,6 +145,7 @@ final class App: NSObject, NSApplicationDelegate {
   var sleepCycle: SleepCycle?
   var sleepIndex = -1
   var yarn: Yarn?
+  var sharedBall = false
   var currentPet: Pet?
   var lastDraw = -Double.infinity
   var statsStart = 0.0
@@ -378,6 +379,7 @@ final class App: NSObject, NSApplicationDelegate {
     animator = nil
     sleepCycle = nil
     yarn = nil
+    sharedBall = false
     statsStart = 0
   }
   func applicationWillTerminate(_ notification: Notification) {
@@ -509,16 +511,6 @@ final class App: NSObject, NSApplicationDelegate {
       sleepCycle = nil
     }
     sleepIndex = sleepCycle?.index(at:now) ?? -1
-    sprite.show(at: petFrame.position, on: screen) { [pet, sleepCycle, sleepIndex] brush in
-      brush.ctx.scaleBy(x: size, y: size)
-      if let sleepCycle {
-        sleepCycle.draw(sleepIndex, on:brush, surface:surface)
-      } else {
-        PetDrawing(pet: pet, surface: surface, pose: petFrame.pose, camera: camera,
-                   time: now, brush: brush).draw()
-      }
-    }
-
     var grip: Point?
     if dragging {
       if !wasDragging || yarn == nil { yarn = Yarn(point: point, scale: size, now: now) }
@@ -529,14 +521,50 @@ final class App: NSObject, NSApplicationDelegate {
       grip = point + offset * min(1, 10 * size / max(0.001, offset.length))
     }
     yarn?.advance(grip: grip, now: now, bounds: bounds)
-    if let ballFrame = yarn, ballFrame.opacity > 0 {
-      let depth = dragging && camera.cosine < -0.45 ? -1 : 1
-      let level = NSWindow.Level(rawValue: panel.level.rawValue + depth)
+    // An opaque pet and a nearby held ball can share one surface. Keep
+    // independent windows for their different opacity and the released ball.
+    let offset = yarn.map { ball -> Point in
+      let x = floor(screen.minX+ball.center.x) - floor(screen.minX+petFrame.position.x)
+      let y = floor(screen.maxY-petFrame.position.y) - floor(screen.maxY-ball.center.y)
+      return Point(x,y)
+    } ?? .zero
+    // The thread extends at most 15 links from its anchor, plus the outline.
+    // Use the ball's radius in case the user changes size while it rolls away.
+    let ballExtent = (yarn?.radius ?? 0) * 5 + 4
+    let margin = max(abs(offset.x),abs(offset.y)) + ballExtent
+    sharedBall = dragging && yarn != nil && panel.alphaValue == 1 && margin <= sprite.bounds.midX
+    let heldBall = sharedBall ? yarn : nil
+    let behind = dragging && camera.cosine < -0.45
+    let petExtent = sprite.bounds.midX * size / 1.16
+    let extent = sharedBall ? max(petExtent, margin) : petExtent
+    sprite.show(at:petFrame.position, on:screen, extent:extent) { [pet, sleepCycle, sleepIndex] brush in
+      func paintBall() {
+        guard let heldBall else { return }
+        brush.ctx.saveGState()
+        brush.ctx.translateBy(x:offset.x,y:offset.y)
+        heldBall.draw(brush)
+        brush.ctx.restoreGState()
+      }
+      if behind { paintBall() }
+      brush.ctx.saveGState()
+      brush.ctx.scaleBy(x:size,y:size)
+      if let sleepCycle {
+        sleepCycle.draw(sleepIndex, on:brush, surface:surface)
+      } else {
+        PetDrawing(pet:pet, surface:surface, pose:petFrame.pose, camera:camera,
+                   time:now, brush:brush).draw()
+      }
+      brush.ctx.restoreGState()
+      if !behind { paintBall() }
+    }
+
+    if let ballFrame = yarn, ballFrame.opacity > 0 && !sharedBall {
+      let level = NSWindow.Level(rawValue: panel.level.rawValue + (behind ? -1 : 1))
       if ball.level != level { ball.level = level }
-      ball.alphaValue = ballFrame.opacity
-      ballSprite.show(at: ballFrame.center, on: screen) { ballFrame.draw($0) }
+      if ball.alphaValue != ballFrame.opacity { ball.alphaValue = ballFrame.opacity }
+      ballSprite.show(at:ballFrame.center, on:screen, extent:ballExtent) { ballFrame.draw($0) }
     } else {
-      yarn = nil
+      if !sharedBall { yarn = nil }
       if ball.isVisible { ball.orderOut(nil) }
     }
   }
